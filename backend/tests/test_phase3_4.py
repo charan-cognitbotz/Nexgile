@@ -203,3 +203,28 @@ def test_forgot_and_reset_password_workflow():
         },
     )
     assert restore.status_code == 200
+
+
+def test_all_seven_seeded_accounts_login_and_idempotent_seed():
+    expected_accounts = [
+        ("admin@factoryiq.local", "Admin@1234", "Administrator"),
+        ("exec@factoryiq.local", "Factory@1234", "Internal - Customer Success / Account Team"),
+        ("prod@factoryiq.local", "Factory@1234", "Internal - Manufacturing Operations"),
+        ("quality@factoryiq.local", "Factory@1234", "Internal - Quality Engineering"),
+        ("supply@factoryiq.local", "Factory@1234", "Internal - Logistics / Supply Chain"),
+        ("service@factoryiq.local", "Factory@1234", "Internal - Service / Repair"),
+        ("customer@acme.local", "Customer@1234", "Customer - Program / Project Management"),
+    ]
+
+    # Re-run seed_database to verify idempotency
+    with SessionLocal() as db:
+        seed_database(db)
+
+    for email, pwd, expected_role in expected_accounts:
+        res = _login(email, pwd)
+        assert res.status_code == 200, f"Login failed for {email}: {res.text}"
+        body = res.json()
+        assert body["access_token"]
+        assert body["user"]["role_name"] == expected_role
+        assert body["user"]["is_active"] is True
+

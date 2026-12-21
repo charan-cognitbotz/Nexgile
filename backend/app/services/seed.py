@@ -100,61 +100,76 @@ ROLE_DEFINITIONS = {
 
 
 def seed_database(db: Session) -> None:
-    """Idempotently seed roles, permissions, sample operational data, and demo users."""
-    if db.query(Role).count() > 0:
-        return
+    """Idempotently seed roles, permissions, demo users, and sample operational data.
 
-    perm_map = {}
+    Safe to run on every startup:
+    - Inserts any missing permissions, roles, or demo users without overwriting
+      existing user passwords or resetting existing records.
+    - Seeds sample operational data only when projects do not yet exist.
+    """
+    # 1. Ensure all permissions exist
+    existing_perms = {p.code: p for p in db.query(Permission).all()}
+    perm_map = dict(existing_perms)
     for code, module, desc in PERMISSIONS:
-        perm = Permission(code=code, module=module, description=desc)
-        db.add(perm)
-        perm_map[code] = perm
+        if code not in perm_map:
+            perm = Permission(code=code, module=module, description=desc)
+            db.add(perm)
+            perm_map[code] = perm
     db.flush()
 
-    role_map = {}
+    # 2. Ensure all roles exist and have their baseline permissions
+    existing_roles = {r.name: r for r in db.query(Role).all()}
+    role_map = dict(existing_roles)
     for role_name, cfg in ROLE_DEFINITIONS.items():
-        role = Role(
-            name=role_name,
-            category=cfg["category"],
-            description=cfg["description"],
+        if role_name not in role_map:
+            role = Role(
+                name=role_name,
+                category=cfg["category"],
+                description=cfg["description"],
+            )
+            role.permissions = [perm_map[c] for c in cfg["permissions"]]
+            db.add(role)
+            role_map[role_name] = role
+    db.flush()
+
+    # 3. Ensure sample sites & customer account exist
+    site_tx = db.query(Site).filter(Site.code == "SITE-AUS-01").first()
+    if not site_tx:
+        site_tx = Site(
+            name="Austin Precision Hub",
+            code="SITE-AUS-01",
+            country="USA",
+            city="Austin",
+            timezone="America/Chicago",
+            site_type="manufacturing",
         )
-        role.permissions = [perm_map[c] for c in cfg["permissions"]]
-        db.add(role)
-        role_map[role_name] = role
+        db.add(site_tx)
+
+    site_de = db.query(Site).filter(Site.code == "SITE-STR-02").first()
+    if not site_de:
+        site_de = Site(
+            name="Stuttgart Electronics Plant",
+            code="SITE-STR-02",
+            country="Germany",
+            city="Stuttgart",
+            timezone="Europe/Berlin",
+            site_type="manufacturing",
+        )
+        db.add(site_de)
+
+    acct_acme = db.query(CustomerAccount).filter(CustomerAccount.code == "CUST-ACME").first()
+    if not acct_acme:
+        acct_acme = CustomerAccount(
+            name="Acme Industrial Systems",
+            code="CUST-ACME",
+            industry="Industrial Automation",
+            tier="enterprise",
+            status="active",
+        )
+        db.add(acct_acme)
     db.flush()
 
-    # Sample Sites
-    site_tx = Site(
-        name="Austin Precision Hub",
-        code="SITE-AUS-01",
-        country="USA",
-        city="Austin",
-        timezone="America/Chicago",
-        site_type="manufacturing",
-    )
-    site_de = Site(
-        name="Stuttgart Electronics Plant",
-        code="SITE-STR-02",
-        country="Germany",
-        city="Stuttgart",
-        timezone="Europe/Berlin",
-        site_type="manufacturing",
-    )
-    db.add_all([site_tx, site_de])
-    db.flush()
-
-    # Sample Customer Account
-    acct_acme = CustomerAccount(
-        name="Acme Industrial Systems",
-        code="CUST-ACME",
-        industry="Industrial Automation",
-        tier="enterprise",
-        status="active",
-    )
-    db.add(acct_acme)
-    db.flush()
-
-    # Demo Users (clearly identified sample accounts for local/dev verification)
+    # 4. Ensure all 7 demo users exist (never overwrite existing passwords)
     demo_users_spec = [
         ("admin@factoryiq.local", "Elena Vance", "Admin@1234", "Administrator", "internal", "Platform Administration", None),
         ("exec@factoryiq.local", "Marcus Chen", "Factory@1234", "Internal - Customer Success / Account Team", "internal", "Executive & Accounts", None),
@@ -166,19 +181,29 @@ def seed_database(db: Session) -> None:
     ]
     user_map = {}
     for email, name, pwd, role_name, utype, dept, cust_id in demo_users_spec:
-        u = User(
-            email=email,
-            full_name=name,
-            hashed_password=hash_password(pwd),
-            role_id=role_map[role_name].id,
-            customer_account_id=cust_id,
-            user_type=utype,
-            department=dept,
-            is_active=True,
-        )
-        db.add(u)
-        user_map[email] = u
+        normalized_email = email.strip().lower()
+        existing_user = db.query(User).filter(User.email == normalized_email).first()
+        if existing_user:
+            user_map[normalized_email] = existing_user
+        else:
+            u = User(
+                email=normalized_email,
+                full_name=name,
+                hashed_password=hash_password(pwd),
+                role_id=role_map[role_name].id,
+                customer_account_id=cust_id,
+                user_type=utype,
+                department=dept,
+                is_active=True,
+            )
+            db.add(u)
+            user_map[normalized_email] = u
     db.flush()
+
+    # 5. Seed sample operational data only if no programs exist yet
+    if db.query(Program).count() > 0:
+        db.commit()
+        return
 
     acct_acme.account_manager_id = user_map["exec@factoryiq.local"].id
 
