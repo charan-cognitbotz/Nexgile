@@ -228,3 +228,50 @@ def test_all_seven_seeded_accounts_login_and_idempotent_seed():
         assert body["user"]["role_name"] == expected_role
         assert body["user"]["is_active"] is True
 
+
+def test_cors_origins_parsing_and_preflight_login():
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from app.config import Settings
+    from app.routers import auth as auth_router
+
+    prod_origin = "https://nexgile-frontend1.vercel.app"
+
+    # 1. Comma-separated with trailing slash & quotes
+    s1 = Settings(APP_ENV="production", CORS_ORIGINS=f'"{prod_origin}/", https://example.com')
+    assert s1.cors_origins_list == [prod_origin, "https://example.com"]
+
+    # 2. JSON array format
+    s2 = Settings(APP_ENV="production", CORS_ORIGINS=f'["{prod_origin}"]')
+    assert s2.cors_origins_list == [prod_origin]
+
+    # 3. Wildcard rejected in production & fallback to exact Vercel origin
+    s3 = Settings(APP_ENV="production", CORS_ORIGINS="*")
+    assert "*" not in s3.cors_origins_list
+    assert prod_origin in s3.cors_origins_list
+
+    # 4. Preflight OPTIONS /api/auth/login with production Vercel origin
+    test_app = FastAPI()
+    test_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=s1.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    test_app.include_router(auth_router.router, prefix="/api")
+
+    prod_client = TestClient(test_app)
+    preflight = prod_client.options(
+        "/api/auth/login",
+        headers={
+            "Origin": prod_origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == prod_origin
+    assert "POST" in preflight.headers.get("access-control-allow-methods", "")
+    assert "content-type" in preflight.headers.get("access-control-allow-headers", "").lower()
+

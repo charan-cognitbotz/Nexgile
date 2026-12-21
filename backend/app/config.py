@@ -1,4 +1,5 @@
 from functools import lru_cache
+import json
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -29,7 +30,28 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        raw = (self.CORS_ORIGINS or "").strip()
+        parsed: List[str] = []
+        if raw.startswith("["):
+            try:
+                loaded = json.loads(raw)
+                if isinstance(loaded, list):
+                    parsed = [str(item) for item in loaded]
+            except json.JSONDecodeError:
+                parsed = raw.split(",")
+        else:
+            parsed = raw.split(",")
+
+        origins = [
+            o.strip().strip('"').strip("'").rstrip("/")
+            for o in parsed
+            if o and o.strip()
+        ]
+        if self.APP_ENV.lower() == "production":
+            origins = [o for o in origins if o != "*"]
+            if not origins or all("localhost" in o or "127.0.0.1" in o for o in origins):
+                origins = ["https://nexgile-frontend1.vercel.app"]
+        return origins
 
 
 @lru_cache
